@@ -58,7 +58,7 @@ if %ERRORLEVEL% neq 0 (
 
 echo.
 echo PySide6 と marker-pdf をインストールします（長いです）...
-pip install PySide6 marker-pdf
+pip install -r requirements.txt
 if %ERRORLEVEL% neq 0 (
   echo [エラー] インストールに失敗しました。上のメッセージを確認してください。
   pause

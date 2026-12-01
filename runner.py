@@ -69,3 +69,65 @@ def expected_output_md(output_dir: Path, pdf: Path) -> Path:
     Marker は <output_dir>/<PDFのstem>/<stem>.md に出力する。
     """
     return output_dir / pdf.stem / f"{pdf.stem}.md"
+
+
+def page_count(pdf: Path) -> int | None:
+    """PDF のページ数を返す。読めなければ None（分割せず単体変換に倒す）。"""
+    try:
+        from pypdf import PdfReader
+
+        return len(PdfReader(str(pdf)).pages)
+    except Exception:
+        return None
+
+
+def compute_ranges(total_pages: int, chunk: int) -> list[tuple[int, int]]:
+    """0始まり・両端含むページ範囲のリストを作る。
+
+    例： total=250, chunk=100 → [(0, 99), (100, 199), (200, 249)]
+    """
+    if total_pages <= 0 or chunk <= 0:
+        return []
+    ranges = []
+    start = 0
+    while start < total_pages:
+        ranges.append((start, min(start + chunk, total_pages) - 1))
+        start += chunk
+    return ranges
+
+
+def range_label(start0: int, end0: int) -> str:
+    """ファイル名用のラベル。0始まり範囲を1始まり表記にする。
+
+    例： (0, 99) → "p0001-0100"
+    """
+    return f"p{start0 + 1:04d}-{end0 + 1:04d}"
+
+
+def assemble_chunks(
+    chunks: list[tuple[Path, str]], dest_dir: Path, stem: str
+) -> list[Path]:
+    """分割変換の成果物を dest_dir へ集める。
+
+    chunks は (その範囲を実行したときの output_dir, ラベル) のリスト。
+    各範囲の <output_dir>/<stem>/<stem>.md を <dest_dir>/<stem>_<ラベル>.md
+    へ改名コピーし、同じフォルダにある画像も dest_dir へコピーする
+    （Markdown 内の画像参照は相対パスのため、同居させれば壊れない）。
+    戻り値は集まった Markdown のパス一覧。
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    produced: list[Path] = []
+    for out_dir, label in chunks:
+        src_dir = out_dir / stem
+        src_md = src_dir / f"{stem}.md"
+        if not src_md.is_file():
+            continue
+        for f in src_dir.iterdir():
+            if f.is_file() and f.name != src_md.name:
+                target = dest_dir / f.name
+                if not target.exists():
+                    shutil.copy2(f, target)
+        dest_md = dest_dir / f"{stem}_{label}.md"
+        shutil.copy2(src_md, dest_md)
+        produced.append(dest_md)
+    return produced

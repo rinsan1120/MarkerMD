@@ -51,3 +51,38 @@ def test_build_command_bad_mode():
 def test_expected_output_md():
     p = runner.expected_output_md(Path("out"), Path("docs/manual.pdf"))
     assert p == Path("out") / "manual" / "manual.md"
+
+
+def test_compute_ranges():
+    assert runner.compute_ranges(250, 100) == [(0, 99), (100, 199), (200, 249)]
+    assert runner.compute_ranges(200, 100) == [(0, 99), (100, 199)]
+    assert runner.compute_ranges(50, 100) == [(0, 49)]
+    assert runner.compute_ranges(3, 1) == [(0, 0), (1, 1), (2, 2)]
+    assert runner.compute_ranges(0, 100) == []
+    assert runner.compute_ranges(10, 0) == []
+
+
+def test_range_label():
+    assert runner.range_label(0, 99) == "p0001-0100"
+    assert runner.range_label(200, 249) == "p0201-0250"
+
+
+def test_assemble_chunks(tmp_path):
+    stem = "manual"
+    chunks = []
+    for n, label in enumerate(["p0001-0100", "p0101-0200"], start=1):
+        out_dir = tmp_path / f"run{n}"
+        src = out_dir / stem
+        src.mkdir(parents=True)
+        (src / f"{stem}.md").write_text(f"# part {n}", encoding="utf-8")
+        (src / f"img{n}.png").write_bytes(b"png")
+        chunks.append((out_dir, label))
+    dest = tmp_path / "dest"
+    produced = runner.assemble_chunks(chunks, dest, stem)
+    assert [p.name for p in produced] == [
+        "manual_p0001-0100.md",
+        "manual_p0101-0200.md",
+    ]
+    assert (dest / "img1.png").is_file()
+    assert (dest / "img2.png").is_file()
+    assert (dest / "manual_p0001-0100.md").read_text(encoding="utf-8") == "# part 1"

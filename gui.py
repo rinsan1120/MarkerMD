@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -96,6 +97,110 @@ class ConvertWorker(QObject):
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
 
+    def _run_marker(self, cmd: list[str]) -> int:
+        """marker_single を 1 回実行し、出力行を流して終了コードを返す。"""
+        self.line_out.emit(f"[実行] {' '.join(cmd)}")
+        log.info("run: %s", " ".join(cmd))
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        kwargs: dict = {}
+        if sys.platform.startswith("win"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=env,
+                **kwargs,
+            )
+            assert self._proc.stdout is not None
+            for line in self._proc.stdout:
+                self.line_out.emit(line.rstrip("\n"))
+            rc = self._proc.wait()
+        except Exception as exc:  # 起動失敗など
+            self.line_out.emit(f"[エラー] 実行に失敗しました: {exc}")
+            log.exception("failed to run marker_single")
+            rc = -1
+        self._proc = None
+        return rc
+
+    def _convert_one(
+        self, marker_exe: Path, job: dict, pdf: Path, out_dir: Path
+    ) -> bool:
+        """分割しない通常変換。成功したら True。"""
+        cmd = runner.build_command(
+            marker_exe,
+            pdf,
+            out_dir,
+            page_range=job["page_range"],
+            ocr_mode=job["ocr_mode"],
+        )
+        rc = self._run_marker(cmd)
+        md = runner.expected_output_md(out_dir, pdf)
+        success = rc == 0 and md.is_file()
+        if success:
+            self.line_out.emit(f"[完了] {md}")
+        else:
+            self.line_out.emit(
+                f"[失敗] 終了コード={rc} / 出力予定: {md}（存在しません）"
+                if rc == 0
+                else f"[失敗] 終了コード={rc}"
+            )
+        return success
+
+    def _convert_split(
+        self, marker_exe: Path, job: dict, pdf: Path, out_dir: Path, total: int
+    ) -> bool:
+        """ページ範囲ごとに区切って変換し、成果物を 1 フォルダへ集める。"""
+        import shutil as _shutil
+        import tempfile
+
+        ranges = runner.compute_ranges(total, job["split_pages"])
+        self.line_out.emit(
+            f"[分割] 全 {total} ページを {len(ranges)} 範囲に分けて変換します"
+        )
+        dest_dir = out_dir / pdf.stem
+        chunks: list[tuple[Path, str]] = []
+        tmp_root = Path(tempfile.mkdtemp(prefix="markermd_"))
+        try:
+            for n, (s, e) in enumerate(ranges, start=1):
+                if self._cancelled:
+                    self.line_out.emit("[情報] 中断されました。")
+                    return False
+                label = runner.range_label(s, e)
+                self.line_out.emit(f"[分割] {n}/{len(ranges)} 範囲 {label}")
+                chunk_out = tmp_root / f"part{n:03d}"
+                cmd = runner.build_command(
+                    marker_exe,
+                    pdf,
+                    chunk_out,
+                    page_range=f"{s}-{e}",
+                    ocr_mode=job["ocr_mode"],
+                )
+                rc = self._run_marker(cmd)
+                if rc != 0:
+                    self.line_out.emit(
+                        f"[失敗] 範囲 {label} の変換が終了コード {rc} で終わりました"
+                    )
+                    return False
+                chunks.append((chunk_out, label))
+            produced = runner.assemble_chunks(chunks, dest_dir, pdf.stem)
+            if len(produced) != len(ranges):
+                self.line_out.emit(
+                    f"[失敗] 分割結果が揃いません（{len(produced)}/{len(ranges)} 範囲）"
+                )
+                return False
+            for p in produced:
+                self.line_out.emit(f"[完了] {p}")
+            return True
+        finally:
+            _shutil.rmtree(tmp_root, ignore_errors=True)
+
     def run(self):
         ok = ng = 0
         marker_exe = runner.find_marker_single()
@@ -113,54 +218,32 @@ class ConvertWorker(QObject):
             pdf: Path = job["pdf"]
             out_dir: Path = job["output_dir"]
             self.file_started.emit(i, pdf.name)
-            cmd = runner.build_command(
-                marker_exe,
-                pdf,
-                out_dir,
-                page_range=job["page_range"],
-                ocr_mode=job["ocr_mode"],
-            )
-            self.line_out.emit(f"[実行] {' '.join(cmd)}")
-            log.info("run: %s", " ".join(cmd))
-            env = dict(os.environ)
-            env["PYTHONUNBUFFERED"] = "1"
-            kwargs: dict = {}
-            if sys.platform.startswith("win"):
-                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-            try:
-                self._proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    env=env,
-                    **kwargs,
-                )
-                assert self._proc.stdout is not None
-                for line in self._proc.stdout:
-                    self.line_out.emit(line.rstrip("\n"))
-                rc = self._proc.wait()
-            except Exception as exc:  # 起動失敗など
-                self.line_out.emit(f"[エラー] 実行に失敗しました: {exc}")
-                log.exception("failed to run marker_single")
-                rc = -1
-            self._proc = None
-            md = runner.expected_output_md(out_dir, pdf)
-            success = rc == 0 and md.is_file()
+            split = int(job.get("split_pages") or 0)
+            success = False
+            if split > 0 and not job["page_range"].strip():
+                total = runner.page_count(pdf)
+                if total is None:
+                    self.line_out.emit(
+                        "[情報] ページ数を読めなかったため、分割せずに変換します"
+                    )
+                    success = self._convert_one(marker_exe, job, pdf, out_dir)
+                elif total <= split:
+                    success = self._convert_one(marker_exe, job, pdf, out_dir)
+                else:
+                    success = self._convert_split(
+                        marker_exe, job, pdf, out_dir, total
+                    )
+            else:
+                if split > 0:
+                    self.line_out.emit(
+                        "[情報] ページ範囲が指定されているため、分割は行いません"
+                    )
+                success = self._convert_one(marker_exe, job, pdf, out_dir)
             if success:
                 ok += 1
-                self.line_out.emit(f"[完了] {md}")
             else:
                 ng += 1
-                self.line_out.emit(
-                    f"[失敗] 終了コード={rc} / 出力予定: {md}（存在しません）"
-                    if rc == 0
-                    else f"[失敗] 終了コード={rc}"
-                )
-            self.file_finished.emit(i, success, str(md) if success else "")
+            self.file_finished.emit(i, success, "")
         self.all_finished.emit(ok, ng)
 
 
@@ -219,6 +302,20 @@ class MainWindow(QMainWindow):
         self.range_edit.setPlaceholderText("例： 0-99,150-199（空欄で全ページ）")
         range_row.addWidget(self.range_edit, stretch=1)
         layout.addLayout(range_row)
+
+        split_row = QHBoxLayout()
+        split_row.addWidget(QLabel("分割"))
+        self.split_spin = QSpinBox()
+        self.split_spin.setRange(0, 10000)
+        self.split_spin.setValue(100)
+        self.split_spin.setSpecialValueText("分割しない")
+        self.split_spin.setSuffix(" ページごと")
+        split_row.addWidget(self.split_spin)
+        split_row.addWidget(
+            QLabel("（大きなPDFをページ範囲ごとに区切って変換し、ファイルを分けます）")
+        )
+        split_row.addStretch(1)
+        layout.addLayout(split_row)
 
         ocr_row = QHBoxLayout()
         ocr_row.addWidget(QLabel("OCR"))
@@ -317,6 +414,7 @@ class MainWindow(QMainWindow):
                 "output_dir": output_dir,
                 "page_range": self.range_edit.text(),
                 "ocr_mode": self.ocr_mode(),
+                "split_pages": self.split_spin.value(),
             }
             for p in self.item_paths
         ]
