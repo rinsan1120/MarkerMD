@@ -34,12 +34,32 @@ def setup_logging() -> None:
 def main() -> int:
     setup_logging()
     logging.getLogger("markermd").info("MarkerMD starting")
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
+    import envsetup
     from gui import MainWindow
 
     app = QApplication(sys.argv)
-    window = MainWindow()
+
+    marker_dirs = None
+    if envsetup.is_frozen():
+        # 配布版：初回はセットアップを済ませてからメイン画面へ
+        if not envsetup.is_setup_done():
+            from setup_dialog import SetupDialog
+
+            dlg = SetupDialog()
+            dlg.start()
+            if dlg.exec() != 1 or not envsetup.is_setup_done():
+                QMessageBox.warning(
+                    None,
+                    "MarkerMD",
+                    "セットアップが完了しなかったため終了します。\n"
+                    "もう一度起動すると、セットアップから再開します。",
+                )
+                return 1
+        marker_dirs = [envsetup.env_python_dir() / "Scripts"]
+
+    window = MainWindow(marker_dirs)
     window.show()
     return app.exec()
 

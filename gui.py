@@ -86,9 +86,10 @@ class ConvertWorker(QObject):
     file_finished = Signal(int, bool, str)
     all_finished = Signal(int, int)  # 成功数, 失敗数
 
-    def __init__(self, jobs: list[dict]):
+    def __init__(self, jobs: list[dict], marker_dirs: list[Path] | None = None):
         super().__init__()
         self.jobs = jobs
+        self.marker_dirs = marker_dirs
         self._proc: subprocess.Popen | None = None
         self._cancelled = False
 
@@ -203,7 +204,7 @@ class ConvertWorker(QObject):
 
     def run(self):
         ok = ng = 0
-        marker_exe = runner.find_marker_single()
+        marker_exe = runner.find_marker_single(self.marker_dirs)
         if marker_exe is None:
             self.line_out.emit(
                 "[エラー] marker_single が見つかりません。setup.bat を実行済みか確認してください。"
@@ -248,8 +249,9 @@ class ConvertWorker(QObject):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, marker_dirs: list[Path] | None = None):
         super().__init__()
+        self.marker_dirs = marker_dirs
         self.setWindowTitle("MarkerMD - PDFをMarkdownへ")
         self.resize(880, 640)
         self.settings = QSettings("rinsan1120", "MarkerMD")
@@ -426,7 +428,7 @@ class MainWindow(QMainWindow):
         self._log(f"[情報] 変換を開始します（{len(jobs)} 件）")
 
         self.thread = QThread(self)
-        self.worker = ConvertWorker(jobs)
+        self.worker = ConvertWorker(jobs, self.marker_dirs)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.line_out.connect(self._log)

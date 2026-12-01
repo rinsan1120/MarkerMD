@@ -21,7 +21,18 @@ PDF を Markdown へ変換する Windows 用 GUI ツール。
 - ディスク空き容量：PyTorch とモデルのため数GB
 - GPU は任意（無くても動くが、大きな PDF では時間がかかる）
 
-## セットアップ
+## 配布版（EXE）について
+
+Python を入れていない PC 向けに、EXE 版を用意しています。
+
+- GitHub Actions（build-exe ワークフロー）でビルドし、`MarkerMD-win.zip` を成果物として出す。タグ `v*` を push すると Release にも添付される
+- zip を展開して `MarkerMD.exe` を起動するだけ。ポータブル Python 3.12 が同梱されている
+- 初回起動時にセットアップ画面が出て、変換エンジン（Marker・PyTorch、数GB）を作業フォルダ（EXE の隣の `data`、書けない場合は `%LOCALAPPDATA%\MarkerMD`）へ自動インストールする。2 回目以降は通常起動
+- 初回の変換ではモデル（数GB）のダウンロードも走る
+- 署名のない EXE のため、初回起動時に SmartScreen の警告が出る場合がある（「詳細情報」→「実行」）
+- ローカルでビルドする場合は `build-exe.bat`（Python 3.12 が必要）
+
+## セットアップ（開発・自分用）
 
 1. このリポジトリを clone する
 2. `setup.bat` を実行する

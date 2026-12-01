@@ -14,13 +14,19 @@ from pathlib import Path
 OCR_MODES = ("auto", "disable", "force")
 
 
-def find_marker_single() -> Path | None:
+def find_marker_single(extra_dirs: list[Path] | None = None) -> Path | None:
     """marker_single 実行ファイルを探す。
 
     優先順位:
-    1. この Python と同じ環境（.venv の Scripts/bin）
-    2. PATH 上
+    1. extra_dirs（配布版のセットアップ先など）
+    2. この Python と同じ環境（.venv の Scripts/bin）
+    3. PATH 上
     """
+    for d in extra_dirs or []:
+        for name in ("marker_single.exe", "marker_single"):
+            candidate = d / name
+            if candidate.is_file():
+                return candidate
     exe_dir = Path(sys.executable).parent
     names = (
         ["marker_single.exe", "marker_single.cmd", "marker_single"]

@@ -1,0 +1,62 @@
+name: build-exe
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: pip install PySide6 pypdf PyInstaller
+
+      - name: Prepare portable Python 3.12 (with pip)
+        shell: pwsh
+        run: |
+          $ver = "3.12.10"
+          Invoke-WebRequest "https://www.python.org/ftp/python/$ver/python-$ver-embed-amd64.zip" -OutFile pyembed.zip
+          Expand-Archive pyembed.zip -DestinationPath portable-python
+          Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile portable-python/get-pip.py
+          Set-Content -Path portable-python/python312._pth -Encoding ascii -Value @(
+            "python312.zip",
+            ".",
+            "Lib",
+            "Lib\site-packages",
+            "import site"
+          )
+          .\portable-python\python.exe portable-python/get-pip.py --no-warn-script-location
+          .\portable-python\python.exe -m pip --version
+          Remove-Item portable-python/get-pip.py
+
+      - name: Build EXE (PyInstaller)
+        run: pyinstaller --noconfirm --windowed --name MarkerMD main.py
+
+      - name: Assemble package
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse portable-python dist/MarkerMD/python
+          Compress-Archive -Path dist/MarkerMD -DestinationPath MarkerMD-win.zip
+          Get-Item MarkerMD-win.zip | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarkerMD-win
+          path: MarkerMD-win.zip
+
+      - name: Attach to release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" MarkerMD-win.zip --title "MarkerMD ${{ github.ref_name }}" --notes "PDF to Markdown tool for Windows (EXE). Unzip and run MarkerMD.exe; first launch downloads the conversion engine." 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release upload "${{ github.ref_name }}" MarkerMD-win.zip --clobber }
